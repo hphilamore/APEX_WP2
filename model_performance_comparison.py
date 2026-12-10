@@ -1,33 +1,20 @@
 import pandas as pd
 import numpy as np
-from read_excel_data_funcs import *
+# from read_excel_data_funcs import *
 import re
-import scipy
-from scipy.optimize import minimize
-import matplotlib.pyplot as plt
+# import scipy
+# from scipy.optimize import minimize
+# import matplotlib.pyplot as plt
 import itertools
 from sklearn.model_selection import train_test_split
 from sklearn.linear_model import Ridge
 from sklearn.metrics import mean_squared_error, r2_score
 from sklearn.preprocessing import StandardScaler
 from sklearn.metrics import mean_absolute_error
-from sklearn.model_selection import cross_val_score
+# from sklearn.model_selection import cross_val_score
 from xgboost import XGBRegressor
 import pickle
 from openpyxl import Workbook
-
-# Create a new workbook
-work_book = Workbook()
-
-# Remove the default empty sheet
-work_book.remove(work_book.active)
-
-mfc_types_regex_mappings = {
-        r"10\*10\s*AC": "10x10_AC",
-        r"20\*30\s*AC": "20x30_AC",
-        r"10\*10(?!\s*AC)": "10x10",  # match 10*10 NOT followed by AC
-        r"20\*30(?!\s*AC)": "20x30"     # match 20*30 NOT followed by AC
-    }
 
 # Hyperparameter ranges to test for each model
 ridge_params = [
@@ -46,6 +33,7 @@ for n_estimators in [30, 50, 100]:
                 "learning_rate": learning_rate,
                 "random_state":42
             })
+
 
 def write_dicts_to_sheet(wb, sheet_name, rows):
     """Write a list of dictionaries to a new Excel worksheet."""
@@ -285,8 +273,8 @@ def compare_input_data_configurations(features,
                                    years_all, # all years to test in configurations 
                                 #    test_size=0.2, 
                                 wb,
-                                    models = [Ridge, XGBRegressor],
-                                    model_params = [ridge_params, xgb_params],
+                                    models = [Ridge], #XGBRegressor],
+                                    model_params = [ridge_params],# , xgb_params],
                                     scale_features=[True, False],
                                 #    min_data_points=25,
                                 target_data_points = 25, # smallest acceptable number of data points 
@@ -303,7 +291,7 @@ def compare_input_data_configurations(features,
     model_results = [[] for m in models] 
     
     # Get stored feature data
-    with open('mfc_features.pkl', 'rb') as f:
+    with open('model_data/mfc_features.pkl', 'rb') as f:
         mfc_features = pickle.load(f)
 
     # print(type(mfc_features))
@@ -545,12 +533,42 @@ def compare_input_data_configurations(features,
 
     # return results
     
+# Create a new workbook
+wb = Workbook()
+# Remove the default empty sheet
+wb.remove(wb.active)
+
+mfc_types_regex_mappings = {
+        r"10\*10\s*AC": "10x10_AC",
+        r"20\*30\s*AC": "20x30_AC",
+        r"10\*10(?!\s*AC)": "10x10",  # match 10*10 NOT followed by AC
+        r"20\*30(?!\s*AC)": "20x30"     # match 20*30 NOT followed by AC
+    }
+
+# # Hyperparameter ranges to test for each model
+# ridge_params = [
+#                 {"alpha": a}
+#                 for a in np.logspace(-4,4,100)
+#             ]
+
+# xgb_params = []
+# for n_estimators in [30, 50, 100]:
+#     for max_depth in [2, 3, 4]:
+#         for learning_rate in [0.01,0.05,0.1]:
+
+#             xgb_params.append({
+#                 "n_estimators": n_estimators,
+#                 "max_depth": max_depth,
+#                 "learning_rate": learning_rate,
+#                 "random_state":42
+#             })
 
 if __name__ == '__main__':
 
-    # print("comparing")
+    models = [Ridge, XGBRegressor]
+    model_params= [ridge_params, xgb_params]
 
-    results = compare_input_data_configurations(
+    compare_input_data_configurations(
         features=[
             'Vpeak mV', 
             'Ppeak W', 
@@ -569,13 +587,13 @@ if __name__ == '__main__':
         resistances_all = [0.1, 1, 3],
         # resistances_all = [1],
         years_all = [2024, 2025],
-        wb=work_book,
+        wb=wb,
         # years_all = [2024],#, 2025],
         # models = [Ridge, XGBRegressor],
-        models=[Ridge],
+        models=models,
         # target_data_points = 25,
         target_data_points=10,
-        model_params= [ridge_params, xgb_params],
+        model_params=model_params,
         # test_combinations=False,
         test_years = 'separate', # 'combined', 'seperate+combined'
         # downsample=False

@@ -1,14 +1,227 @@
 import pandas as pd
 import numpy as np
-from read_excel_data_funcs import *
+from read_excel_data import extract_mfc_column_names
+# from read_excel_data_funcs import *
 import pickle
+import matplotlib.pyplot as plt
+import matplotlib.dates as mdates
 
-# feature_data_file_path = "mfc_features.xlsx"
-feature_data_file_name = "mfc_features"
+
+def plot_data(all_data, cols_to_plot, title=None, 
+              voltage_peaks=False, show_days=False, 
+              show_plot=True):
+
+    n_mfcs = len(cols_to_plot)
+
+    plt.figure(figsize=(16, 6))
+
+    # ----- PRIMARY AXIS: MFC Voltage -----                                                                  
+    # Build a colormap for primary-axis columns
+    # cmap = cm.get_cmap("gist_rainbow") 
+    cmap = plt.colormaps["gist_rainbow"]  
+    colors = {col: cmap(i / len(cols_to_plot)) for i, col in enumerate(cols_to_plot)}
+
+    ax1 = plt.gca()
+
+    for col in cols_to_plot:
+        ax1.scatter(
+            all_data["datetime"],
+            all_data[col],
+            s=1,
+            alpha=0.7,
+            color=colors[col],
+            label=col
+        )
+
+        if isinstance(voltage_peaks, list):
+
+            # Remove None values before plotting 
+            voltage_peaks = [v for v in voltage_peaks if v!=None]
+ 
+            # Overlay peaks as points
+            plt.scatter(all_data["datetime"].loc[voltage_peaks],
+                        all_data[col].loc[voltage_peaks],
+                        color="black",
+                        marker="o",
+                        label="Detected peaks",
+                        zorder=3,
+                        edgecolor="black", 
+                        facecolor="white")
+
+    ax1.set_xlabel("Date–Time")
+    ax1.set_ylabel("MFC Voltage (mV)")
+
+    # Set major ticks: every month
+    ax1.xaxis.set_major_locator(mdates.MonthLocator())
+    ax1.xaxis.set_major_formatter(mdates.DateFormatter('%b %Y'))
+
+    if show_days:
+        # Minor ticks: every day
+        ax1.xaxis.set_minor_locator(mdates.DayLocator(interval=1))
+        ax1.xaxis.set_minor_formatter(mdates.DateFormatter('%d'))  # day number
+        ax1.tick_params(axis='x', which='minor', labelsize=6, labelrotation=90)
+
+    # Adjust spacing for readability
+    ax1.tick_params(axis='x', which='major', pad=10, rotation=45)
+
+    # plt.show()
+    # return
+
+    # # ----- SECONDARY AXIS: COD and resistance -----
+    ax2 = ax1.twinx()
+
+    # Columns to plot as shaded regions 
+    shaded_cols = ["Resistance kOhms"]
+
+    # Include COD values in columns to plot as shaded regions 
+    # (when plotting all MFCs, show COD values for MFC1 only in shaded plot) 
+    for col in all_data.columns:
+        if col.startswith("COD_filled"):
+            shaded_cols.append(col)
+            break
+    
+    # Identify gaps in time series
+    gap_threshold = pd.Timedelta("10 minutes")
+    gaps = all_data["datetime"].diff() > gap_threshold
+
+    # Plot shaded regions
+    for col in shaded_cols:
+
+        # Make a copy of data to plot on vertical axis
+        y = all_data[col].astype(float).copy()
+
+        # Convert resistance to Ohms for plotting
+        if col == "Resistance kOhms":
+            y *= 1000
+
+        # Insert NaN where there are gaps in data so shading doesn't cross
+        y[gaps] = np.nan
+
+        # Mask invalid values (NaN) so fill_between leaves gaps
+        y_masked = np.ma.masked_invalid(y)
+
+        # Set colour 
+        c = "red" if col == ("Resistance kOhms") else "blue"
+
+        # Set label 
+        l = (
+            "Resistance (Ohms)" if col == "Resistance kOhms"
+            # else "COD (most recent)" if col == "COD_filled_1"
+            else "COD (most recent)" if col.startswith("COD_filled")
+            else None
+        )
+
+        # Set opacity
+        a = 0.1 # if col == "Resistance" else 0.1
+
+        ax2.fill_between(
+            all_data["datetime"],
+            y_masked,
+            step="post",
+            alpha=a,
+            color=c,
+            label=l
+        )
+
+    # Plot COD events (when plotting all MFCs, show COD values for MFC1 only) 
+    # Find all columns starting with COD 
+    cod_cols = [col for col in all_data.columns if col.startswith("COD")]
+
+    # Plot COD events 
+    ax2.scatter(all_data["datetime"],
+                all_data[cod_cols[0]],
+                label = "COD events",
+                marker = "*",
+                edgecolor="black", 
+                facecolor="white")
+
+    ax2.set_ylabel("Resistance (Ohms)\n COD")
+
+    # ----- MERGE LEGENDS -----
+    # get handles from both axes
+    h1, l1 = ax1.get_legend_handles_labels()
+    h2, l2 = ax2.get_legend_handles_labels()
+
+
+    # place combined legend in top right
+    my_legend = plt.legend(h1 + h2, l1 + l2, 
+                            loc="center left", 
+                            # push legend outside the axis (horizontal value, vertical value)
+                            bbox_to_anchor=(1.1, 0.5),   
+                            borderaxespad=0
+                            )
+
+    # Enlarge legend markers only 
+    for handle in my_legend.legend_handles:
+        if hasattr(handle, "set_sizes"):     # scatter plots
+            handle.set_sizes([50])           # increase legend marker size
+
+
+    plt.title(title)
+    plt.tight_layout()
+    plt.savefig(f"output_data/figs/{title}.png")
+
+    if show_plot:
+        plt.show()
+    plt.close()
+
+def separate_mfc_data(all_data, mfc_cols):
+    """
+    Splits data into 12 independent sensor time series.
+    Each output DataFrame has:
+        datetime, Voltage, Resistance, COD_raw, COD_filled, COD_event
+    """
+
+    # A dict to store individual mfc data as pandas data frames 
+    sensor_dict = {}
+
+    # Number of columns containing MFC volta
+    n_mfcs = len(mfc_cols)
+    N = n_mfcs + 1
+
+    for col, n in zip(mfc_cols, list(range(1,N))):
+
+        df = all_data.copy()
+
+        # Store the column name 
+        mfc_name = col
+
+        # Rename the selected voltage column
+        df = df.rename(columns={col: "Voltage mV"})
+
+        # Keep only the features needed
+        # keep_cols = ["datetime", "Voltage", "Resistance", "COD_raw", "COD_filled", "COD_event"]
+        keep_cols = ["datetime", "Voltage mV", "Resistance kOhms", "COD" + str(n), "COD_filled_" + str(n), "COD_event_" + str(n)]
+        df = df[keep_cols]
+
+        df = df.rename(columns={"COD" + str(n): "COD"})
+        df = df.rename(columns={"COD_filled_" + str(n): "COD_filled"})
+        df = df.rename(columns={"COD_event_" + str(n): "COD_event"})
+
+        # Change resistance value applied to MFC 6 from 2025-04-28 as it is different from other MFCs
+        if mfc_name.startswith("6"):
+            # print("MFC 6")
+
+            # Check resistance value before change
+            # print(df.loc[df['datetime'] >= '2025-04-28'].head())
+
+            df.loc[df['datetime'] >= '2025-04-28', "Resistance kOhms"] = 1
+
+            # Check resistance value after change
+            # print(df.loc[df['datetime'] >= '2025-04-28'].head())
+
+        # Check output looks as it should
+        # print('column name ', col)
+        # print(df.head(10))
+
+        # Store under the mfc channel name
+        sensor_dict[mfc_name] = df
+
+    return sensor_dict
 
 # def extract_features_to_excel(output_file_path=feature_data_file_path):
-def extract_and_store_features(input_file_path="all_data.pkl", 
-                               output_file_name=feature_data_file_name,
+def extract_and_store_features(input_file_path="model_data/all_data.pkl", 
+                               output_file_name="mfc_features",
                                window_length_hours = 0):
     
     # Load stored data
@@ -24,7 +237,6 @@ def extract_and_store_features(input_file_path="all_data.pkl",
     # time_diffs = all_data.index.to_series().diff()
     # print(time_diffs.head())
     # print(time_diffs.value_counts())
-
 
     # Get names of columns containing MFC voltage data
     mfc_column_names = extract_mfc_column_names(all_data)
@@ -60,12 +272,6 @@ def extract_and_store_features(input_file_path="all_data.pkl",
         "Timewindow": {},       # timestamp for every voltage sample
         "COD_event_window": {},       # 1 before/at peak, 0 after peak
     }
-
-    # Dates to index mfc analysis dictionary with 
-    # cod_events_dates = []
-    # cod_events_idx = []
-
-    # window_size_max = 0
 
     # Iterate over all MFCs 
     for mfc in all_mfc_data_separate:
@@ -112,7 +318,7 @@ def extract_and_store_features(input_file_path="all_data.pkl",
         for i, j in zip(range(len(cod_events_idx)), COD_vals):
             start = cod_events_idx[i]
             print(mfc, "COD=", j)
-            print("start", start)
+            # print("start", start)
 
             # Set end of window
             if window_length_hours > 0:
@@ -136,7 +342,7 @@ def extract_and_store_features(input_file_path="all_data.pkl",
 
             # Select window of data
             window = data.loc[mask]
-            print('Window length', len(window))
+            # print('Window length', len(window))
 
             # Get the window of voltage and power data
             V_window = window['Voltage mV']
@@ -157,8 +363,8 @@ def extract_and_store_features(input_file_path="all_data.pkl",
                 # -------- Max voltage value --------
                 peak_idx = V_window.idxmax()
                 V_peak = V_window.loc[peak_idx]
-                print("peak", peak_idx)
-                print("peak voltage mV", V_peak)
+                # print("peak", peak_idx)
+                # print("peak voltage mV", V_peak)
                 
                 # -------- Power at the max voltage value (i.e. max power becuase R is constant) --------        
                 P_peak = P_window.loc[peak_idx]
@@ -217,9 +423,9 @@ def extract_and_store_features(input_file_path="all_data.pkl",
                 rise_time = np.nan
                 # decay_slope = np.nan
 
-            print(V_window.tolist()[:10])
-            print(COD_event_labels.tolist()[:10])
-            print(V_window.index.copy().tolist()[:10])
+            # print(V_window.tolist()[:10])
+            # print(COD_event_labels.tolist()[:10])
+            # print(V_window.index.copy().tolist()[:10])
             print()
 
             # Store features for this data window
@@ -264,21 +470,21 @@ def extract_and_store_features(input_file_path="all_data.pkl",
         # -----------------------------------------------
 
         # Plot voltage data, showing peaks
-        plot_data(data, 
-                  ["Voltage mV"], 
-                  title=mfc, 
-                  voltage_peaks=voltage_peaks_idx,
-                  show_days=False,
-                  show_plot=False
-                  )
+        # plot_data(data, 
+        #           ["Voltage mV"], 
+        #           title=mfc, 
+        #           voltage_peaks=voltage_peaks_idx,
+        #           show_days=False,
+        #           show_plot=False
+        #           )
         
-        plot_data(data, 
-                  ["Power W"], 
-                  title=mfc, 
-                  voltage_peaks=voltage_peaks_idx,
-                  show_days=False,
-                  show_plot=False
-                  )
+        # plot_data(data, 
+        #           ["Power W"], 
+        #           title=mfc, 
+        #           voltage_peaks=voltage_peaks_idx,
+        #           show_days=False,
+        #           show_plot=False
+        #           )
         
     # print('Window size max', window_size_max)
 
@@ -304,7 +510,7 @@ def extract_and_store_features(input_file_path="all_data.pkl",
     
 
     # Save nested dictionary of {features : {mfc names : mfc data}} to pickle file
-    with open(output_file_name+".pkl", 'wb') as f:
+    with open(f"model_data/{output_file_name}.pkl", 'wb') as f:
         pickle.dump(mfc_features, f)
 
     # # ---------------------------------------------------------------
@@ -315,7 +521,8 @@ def extract_and_store_features(input_file_path="all_data.pkl",
     cod_events_str = [d.strftime('%d/%m/%Y') for d in cod_events_idx.date]
 
     # Convert each feature to datastrcuture in order to save to excel file for human readbility   
-    with pd.ExcelWriter(output_file_name+".xlsx") as writer:
+    with pd.ExcelWriter(f"output_data/{output_file_name}.xlsx") as writer:
+    # with pd.ExcelWriter("/tmp/mfc_features.xlsx") as writer:
 
         for sheet in mfc_features:
 
@@ -339,10 +546,8 @@ def extract_and_store_features(input_file_path="all_data.pkl",
             # mfc_features[sheet].to_excel(writer, sheet_name=sheet, index=False)
             df.to_excel(writer, sheet_name=sheet)
 
-
 if __name__ == "__main__":
-    extract_and_store_features(input_file_path="all_data.pkl",
-                               output_file_name=feature_data_file_name,
-                            #    window_length_hours=1
+    extract_and_store_features(input_file_path="model_data/all_data.pkl",
+                               output_file_name="mfc_features",
                                )
 
