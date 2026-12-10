@@ -112,7 +112,7 @@ def sort_data_by_subset(excel_file, model_name, performance_metric):
     return results
 
 def plot_data(model, 
-              excel_file="model_performance.xlsx",
+              excel_file="output_data/model_performance.xlsx",
               performance_metric="R²",
               show_best_results_only=True):
 
@@ -172,7 +172,7 @@ def plot_data(model,
     plt.grid(True)
     plt.tight_layout()
     plt.subplots_adjust(right=0.7)
-    plt.savefig(f"figs/{plot_title}.png")
+    plt.savefig(f"output_data/figs/{plot_title}.png")
     # plt.show()
     plt.close()
     
@@ -199,7 +199,7 @@ feature_set = [
                     ]
 
 # Period (hours) of data following a COD event to use for COD prediction 
-window_lengths = [1/12, 1/6, 1/3, 1/2, 1, 2, 3, 4, 5, 6]
+window_lengths = [1/12, 1/6, 1/3, 1/2, 1, 2]#, 3, 4, 5, 6]
 # window_lengths = [1/12, 1/6, 1/3, 1/2, 1, 2, 3, 4, 5, 12, 18]
 
 
@@ -211,7 +211,7 @@ def main():
     Stores the formatted data as a pickle file for later use
     Therefore, after first use, this line can be commented out 
     """
-    # import_data("Biosensor data from the start (13-06-24) until 06-01-25.xlsx")
+    import_data("Biosensor data from the start (13-06-24) until 06-01-25.xlsx")
 
     # Test model prediction of COD at different window lengths 
     for i, window_length in enumerate(window_lengths):
@@ -253,13 +253,13 @@ def main():
                 window_length=window_length
         )
 
-    # # Plot the data for each moodel tested 
-    # for model in models:
-    #     for metric in ["R²", "MAE"]:
-    #         plot_data(model, 
-    #                 excel_file="model_performance.xlsx",
-    #                 performance_metric=metric,
-    #                 show_best_results_only=False)
+    # Plot the data for each moodel tested 
+    for model in models:
+        for metric in ["R²", "MAE"]:
+            plot_data(model, 
+                    excel_file="output_data/model_performance.xlsx",
+                    performance_metric=metric,
+                    show_best_results_only=False)
 
 if __name__ == "__main__":
     main()

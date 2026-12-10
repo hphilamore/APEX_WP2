@@ -1,0 +1,604 @@
+import pandas as pd
+import numpy as np
+import re
+import itertools
+from sklearn.model_selection import train_test_split
+from sklearn.linear_model import Ridge
+from sklearn.metrics import mean_squared_error, r2_score
+from sklearn.preprocessing import StandardScaler
+from sklearn.metrics import mean_absolute_error
+# from sklearn.model_selection import cross_val_score
+from xgboost import XGBRegressor
+import pickle
+from openpyxl import Workbook
+
+# Hyperparameter ranges to test for each model
+ridge_params = [
+                {"alpha": a}
+                for a in np.logspace(-4,4,100)
+            ]
+
+xgb_params = []
+for n_estimators in [30, 50, 100]:
+    for max_depth in [2, 3, 4]:
+        for learning_rate in [0.01,0.05,0.1]:
+
+            xgb_params.append({
+                "n_estimators": n_estimators,
+                "max_depth": max_depth,
+                "learning_rate": learning_rate,
+                "random_state":42
+            })
+
+
+def write_dicts_to_sheet(wb, sheet_name, rows):
+    """Write a list of dictionaries to a new Excel worksheet."""
+
+    ws = wb.create_sheet(title=sheet_name)
+
+    # Column headings
+    ws.append(list(rows[0].keys()))
+
+    # Data
+    for row in rows:
+        ws.append(list(row.values()))
+
+
+def filter_feature_data(data, sheet_name, col_name, year, resistance):
+
+    # Load date-time index for selected mfc
+    COD_date_time_index = data['COD date time index'][col_name].copy()
+
+    # Load resistance data for selected mfc
+    resistance_column = data['Resistance kOhms'][col_name].copy()
+
+    # Load feature  for selected mfc
+    feature = data[sheet_name][col_name].copy()
+
+    # Filter column to include data from selected year and resistance only
+    mask_cod = COD_date_time_index.year == year
+    mask_resistance = [r == resistance for r in resistance_column]
+    feature = [f for f, c, r in zip(feature, mask_cod, mask_resistance) if c and r]
+
+    return feature
+
+
+def all_combinations(lst):
+    return [
+        list(combo)
+        for r in range(1, len(lst) + 1)
+        for combo in itertools.combinations(lst, r)
+    ]
+
+
+def prepare_model_data(model_data, labels, features, test_size):
+
+    # Create DataFrame from the dictionary to make it easier to remove NaN values
+    df = pd.DataFrame({f: model_data[f] for f in labels + features})
+
+    # Convert everything to numeric; invalid values become NaN
+    df = df.apply(pd.to_numeric, errors='coerce')
+
+    # Drop rows where any value is NaN
+    df = df.dropna()
+
+    # Create y and X data as numpy arrays
+    y = df[labels].to_numpy()
+
+    X = df[features].to_numpy()
+
+    # Split into training and testing sets
+    X_train, X_test, y_train, y_test = train_test_split(
+        X, y, test_size=test_size, random_state=42
+    )       
+
+    return X_train, X_test, y_train, y_test 
+
+def scale_model_features(X_train, X_test):
+    # Scale all features to mean 0, std 1, to retain feature importance 
+    scaler = StandardScaler()
+    X_train_model = scaler.fit_transform(X_train)
+    X_test_model = scaler.transform(X_test)
+
+    return X_train_model, X_test_model, scaler
+
+def downsample_to_target(subset_data,
+                         n_observations, 
+                         target_data_points):
+    """
+    TODO: Different random seed for each config
+    """
+    random_number_generator = np.random.default_rng(42)
+    selected_indices = random_number_generator.choice(
+                                n_observations,
+                                size=target_data_points,
+                                replace=False # Repeat indices not allowed
+                            )
+
+    subset_data = {
+        key: [values[i] for i in selected_indices]
+        for key, values in subset_data.items()
+    }
+
+    return subset_data
+
+
+def optimise_hyperparameters(n_observations,
+                             X_train, 
+                               X_test, 
+                               y_train, 
+                               y_test, 
+                               configuration, 
+                               model_class, 
+                               param_grid,
+                               features,  
+                               scaler, 
+                               verbose=True):
+    
+
+    # print("Evaluating models through hyperparameter grid search...")
+
+    # Store scores to compare performance using different hyperparameter combinations 
+    param_gridsearch_results = []
+
+    # Tune hyperparameters for current configuration using grid search
+    for params in param_grid:
+
+        model = model_class(**params)
+
+        # print(f"Evaluating {model}")
+
+        # Train the model
+        model.fit(X_train, y_train)
+   
+        # Make predictions
+        y_pred = model.predict(X_test)
+
+        # Evaluate
+        mse = mean_squared_error(y_test, y_pred)
+        r2 = r2_score(y_test, y_pred)
+        mae = mean_absolute_error(y_test, y_pred)
+
+        # Store result for current hyperparameter combination 
+        param_result = {
+            "mfc_types": configuration['subset_mfc_types'],
+            "resistances": configuration['subset_resistances'],
+            "years": configuration['subset_years'],
+            "features": features,
+            "r2": r2,
+            "mse": mse,
+            "mae": mae,
+            "model": model.__class__.__name__,
+            "parameters": params,
+            # "alpha": alpha,
+            # "coefficients": model.coef_.copy(),
+            # "intercept": model.intercept_,
+            "feature_scales": scaler if scaler==None else scaler.scale_.copy(),
+            "n_samples": n_observations, # len(y_train) + len(y_pred),
+            "unique_y_train": np.unique(y_train).astype(int).tolist(),
+            "unique_y_test": np.unique(y_test).astype(int).tolist()
+            }
+        
+        # Store model-specific information
+        if hasattr(model, "coef_"):
+            # param_result["coefficients"] = model.coef_.copy()
+            param_result["coefficients"] = model.coef_.tolist()
+            param_result["intercept"] = float(model.intercept_[0])
+
+        if hasattr(model, "feature_importances_"):
+            # param_result["feature_importances"] = model.feature_importances_
+            param_result["feature_importances"] = model.feature_importances_.tolist()
+
+        if scaler is not None:
+            param_result["feature_scales"] = scaler.scale_
+        
+        param_gridsearch_results.append(param_result)
+
+    # Sort paramteter grid search results by R² descending
+    param_gridsearch_sorted = sorted(param_gridsearch_results, key=lambda x: x["r2"], reverse=True)
+
+    if verbose==True:
+        print('Keep config', configuration['subset_mfc_types'],
+                configuration['subset_resistances'],
+                configuration['subset_years'])
+
+    # # Store the best value for this configuration with hyperparameter tuning 
+    # results.append(param_gridsearch_sorted[0])
+
+    # Return the best value for this configuration with hyperparameter tuning 
+    best_gridsearch_result = param_gridsearch_sorted[0]
+    return best_gridsearch_result
+
+def format_result(result, mfc_types_regex_mappings):
+    """Format a model result for printing and Excel."""
+
+    return {
+        # "Model": result["model"],
+        # "Window Length (h)": round(result["window_length"], 3),
+        "N Samples": result["n_samples"],
+        "MFC Types": ", ".join(
+            mfc_types_regex_mappings[p]
+            for p in result["mfc_types"]
+        ),
+        "Resistances (kOhm)": ", ".join(
+            map(str, result["resistances"])
+        ),
+        "Years": ", ".join(
+            map(str, result["years"])
+        ),
+        "Unique y train": ", ".join(
+            map(str, result.get("unique_y_train", []))
+        ),
+        "Unique y test": ", ".join(
+            map(str, result.get("unique_y_test", []))
+        ),
+        "R²": round(result["r2"], 3),
+        "MAE": round(result["mae"], 3),
+        "Model Parameters": ", ".join(
+            f"{k}: {v:.3f}"
+            for k, v in result["parameters"].items()
+        ),
+        "Terms": ", ".join(result["features"]),
+        "Coefficients": ", ".join(
+            map(str, result.get("coefficients", []))
+        ),
+        "Intercept": result.get("intercept", ""),
+        "Feature Importances": ", ".join(
+            map(str, result.get("feature_importances", []))
+        ),
+    }
+
+
+def format_subset_info(info):
+    subset = info["subset"]
+
+    return {
+        "MFC Types": ", ".join(subset["subset_mfc_types"]),
+        "Resistances (kOhm)": ", ".join(map(str, subset["subset_resistances"])),
+        "Years": ", ".join(map(str, subset["subset_years"])),
+        "N Data Points": info["n_data_points"],
+        "Included": info["included"],
+        "Reason": info["reason"],
+    }
+
+
+def compare_input_data_configurations(features, 
+                                      labels,
+                                   mfc_types_all, # all mfc types to test in configurations 
+                                   resistances_all, # all resistances to test in configurations 
+                                   years_all, # all years to test in configurations 
+                                #    test_size=0.2, 
+                                wb,
+                                    models = [Ridge], #XGBRegressor],
+                                    model_params = [ridge_params],# , xgb_params],
+                                    scale_features=[True, False],
+                                #    min_data_points=25,
+                                target_data_points = 25, # smallest acceptable number of data points 
+                                downsample=True, # if True caps number of data points at target size
+                                # test_combinations = True, # if False test only single MFC × resistance × year combinations
+                                   test_years = 'separate', # 'combined', 'all_combos'
+                                   verbose=True,
+                                   window_length=None):
+    
+    # Summary of which subsets of input data were compared
+    subset_summary = []
+
+    # Results of data combinations that give best performance 
+    model_results = [[] for m in models] 
+    
+    # Get stored feature data
+    with open('../model_data/mfc_features.pkl', 'rb') as f:
+        mfc_features = pickle.load(f)
+
+    # print(type(mfc_features))
+    # for i in list(mfc_features)[:2]:
+    #     print(i)
+    #     print(mfc_features[i])
+
+    # Get mfc names from the column headings for the first feature in the imported data
+    first_feature = next(iter(mfc_features))
+    mfc_names = mfc_features[first_feature].keys()
+
+    if test_years == 'separate':
+        subsets = list(itertools.product(
+                    mfc_types_all,
+                    resistances_all,
+                    years_all
+                ))
+
+    elif test_years == 'combined':
+        subsets = list(itertools.product(
+                            mfc_types_all,
+                            resistances_all,
+                            [years_all]
+                        ))
+
+    elif test_years == 'all_combos':
+        subsets = list(itertools.product(
+                            mfc_types_all,
+                            resistances_all,
+                            all_combinations(years_all)
+                        ))
+
+    else:
+        print('WARNING: Invalid entry for argument test_years')
+
+    # # Test every possible combination of MFCs/resistances/years
+    # if test_combinations:
+    #     subsets = list(itertools.product(
+    #         all_combinations(mfc_types_all),
+    #         all_combinations(resistances_all),
+    #         all_combinations(years_all)
+    #     ))
+
+    # # Test only single MFC × resistance × year combinations
+    # else:
+    #     subsets = list(itertools.product(
+    #         mfc_types_all,
+    #         resistances_all,
+    #         years_all
+    #     ))
+
+    print('Testing Subsets:')
+    for s in list(subsets):
+        print(s)
+    print()
+
+    # Find model solution for each subset
+    for subset_mfc_types, subset_resistances, subset_years in subsets:
+
+        # If using single MFC × resistance × year combinations, convert them to lists
+
+        # if not test_combinations:
+        #     subset_mfc_types = [subset_mfc_types]
+        #     subset_resistances = [subset_resistances]
+        #     # subset_years = [subset_years]
+
+        # Convert single MFC × resistance combinations to lists
+        subset_mfc_types = [subset_mfc_types]
+        subset_resistances = [subset_resistances]
+
+        # If using single year combinations, convert them to lists
+        if test_years == 'separate':
+            subset_years = [subset_years]       
+
+        subset = {
+            'subset_mfc_types': subset_mfc_types,
+            'subset_resistances': subset_resistances,
+            'subset_years': subset_years
+        }
+
+        # print('Subset:', subset)
+
+        # Flag to determine whether results of this subset are saved
+        contains_combination_with_zero_data = False
+
+        # Copy feature names to new empty data structure to hold aggregated filtered feature data
+        subset_data = {k : [] for k in mfc_features}
+
+        # Skip MFC columns any that aren't in this subset
+        for name in mfc_names:
+            if not any(re.search(i, name) for i in subset['subset_mfc_types']):
+                continue
+
+            # Filter feature data to include only years and resistances in current subset 
+            for year in subset['subset_years']:
+                for resistance in subset['subset_resistances']:
+                    for feature in subset_data:
+                        filtered_feature = filter_feature_data(mfc_features, 
+                                                                feature, 
+                                                                name, 
+                                                                year, 
+                                                                resistance)
+
+                        # Detect MFC/resistance/year combinations with zero data points 
+                        if len(filtered_feature) == 0:
+                            contains_combination_with_zero_data = True
+        
+                        # Extend feature data for this subset with filtered data
+                        subset_data[feature].extend(filtered_feature)
+
+
+        # Remove rows containig NaNs from feature data for this subset 
+        df_subset = pd.DataFrame(subset_data)
+
+        # Number of observations in this subset
+        for key in list(subset_data)[:1]:
+            n_observations_original = len(subset_data[key])
+            # print(n_observations_original)
+
+        # Drop rows where columns (excluding date-time and list data columns) contain NaN
+        df_subset = df_subset.dropna(subset=df_subset.columns[1:-2])
+        n_observations = len(df_subset)
+        # print(n_observations)
+
+        # Convert back to dictionary of lists
+        subset_data = df_subset.to_dict(orient='list')
+
+        rejection_reason = ""
+        if contains_combination_with_zero_data == True:
+            rejection_reason += "Missing MFC/resistance/year combination"
+
+        # Exclude subsets containing MFC/resistance/year combinations with zero data points
+        if n_observations < target_data_points:
+            rejection_reason += f", Too few data points {n_observations}, \
+            threshold={target_data_points}"
+
+        # Exclude subsets containing too few observations from comparison
+        if (contains_combination_with_zero_data == True or 
+            n_observations < target_data_points):
+            subset_summary.append({'subset': subset,
+                                    'n_data_points': n_observations,
+                                    'included': False,
+                                    'reason': rejection_reason
+                                    })
+        
+        #  Prepare subset feature data for modelling 
+        else: 
+            if downsample:
+                # Randomly downsample larger subset data sets to target data points 
+                subset_data = downsample_to_target(subset_data, 
+                                                n_observations, 
+                                                target_data_points)
+
+            subset_summary.append({
+                            'subset': subset,
+                            'n_data_points': n_observations,
+                            'included': True,
+                            'reason': ''
+                        })
+
+            # Create train and test data
+            X_train, X_test, y_train, y_test = prepare_model_data(
+                        subset_data, 
+                        labels=['COD'],
+                        features=features,
+                        test_size=0.2
+                    ) 
+
+            for model_class, params, scale, results_for_this_model in zip(models, 
+                                                           model_params, 
+                                                           scale_features, 
+                                                           model_results):
+
+                # Scale model features 
+                if scale:
+                    X_train, X_test, scaler = scale_model_features(X_train, X_test)
+                else:
+                    scaler = None
+
+                # Tune hyperparameters and get model result
+                result_for_this_subset = optimise_hyperparameters(
+                            n_observations,
+                            X_train, 
+                            X_test, 
+                            y_train, 
+                            y_test, 
+                            subset, 
+                            model_class=model_class, 
+                            param_grid=params,
+                            features=features,
+                            scaler=scaler,
+                            verbose=verbose)    
+
+                # Store result for this input data subset and window length
+                results_for_this_model.append(result_for_this_subset)
+
+    # Store which subsets were included/excluded in the results and reason as excel sheet
+    formatted_subsets = [format_subset_info(info) for info in subset_summary]
+    # sheet_name = f"Subsets, Window={window_length}"
+    sheet_name = f"Subsets"
+    if sheet_name not in wb.sheetnames:
+        write_dicts_to_sheet(wb, sheet_name, formatted_subsets)
+
+    # Trim widnow length values to compact floating point representations                       
+    if window_length is not None:
+        window_length = round(window_length, 3)
+
+    # Store the results for each model for this window size 
+    for results, model in zip(model_results, models):
+
+        # Get model name
+        model_name = model.__name__
+
+        # Format results as list of dictionaries, showing best result for each subset tested
+        formatted_results = [format_result(r, mfc_types_regex_mappings) for r in results]
+
+        if formatted_results:
+            # Create Excel worksheet with model name as the worksheet name
+            write_dicts_to_sheet(
+                wb,
+                sheet_name = f"{model_name}, Window={window_length}",
+                rows=formatted_results
+            )
+        else:
+            print(
+                f"No valid configurations for {model_name}, "
+                f"Window={window_length}"
+            )
+
+        # Print results
+        # for row in formatted_results:
+        #     print(f"Window length {window_length}")
+        #     for key, value in row.items():
+        #         print(f"{key}: {value}")
+        #     print()
+
+    # Save workbook to excel file
+    wb.save("../output_data/model_performance.xlsx")
+
+    # return results
+    
+# Create a new workbook
+wb = Workbook()
+# Remove the default empty sheet
+wb.remove(wb.active)
+
+mfc_types_regex_mappings = {
+        r"10\*10\s*AC": "10x10_AC",
+        r"20\*30\s*AC": "20x30_AC",
+        r"10\*10(?!\s*AC)": "10x10",  # match 10*10 NOT followed by AC
+        r"20\*30(?!\s*AC)": "20x30"     # match 20*30 NOT followed by AC
+    }
+
+# # Hyperparameter ranges to test for each model
+# ridge_params = [
+#                 {"alpha": a}
+#                 for a in np.logspace(-4,4,100)
+#             ]
+
+# xgb_params = []
+# for n_estimators in [30, 50, 100]:
+#     for max_depth in [2, 3, 4]:
+#         for learning_rate in [0.01,0.05,0.1]:
+
+#             xgb_params.append({
+#                 "n_estimators": n_estimators,
+#                 "max_depth": max_depth,
+#                 "learning_rate": learning_rate,
+#                 "random_state":42
+#             })
+
+if __name__ == '__main__':
+
+    models = [Ridge, XGBRegressor]
+    model_params= [ridge_params, xgb_params]
+
+    compare_input_data_configurations(
+        features=[
+            'Vpeak mV', 
+            'Ppeak W', 
+            'Energy J', 
+            'Resistance kOhms', 
+            # 'Vfinal mV', 
+            # 'Pfinal W'
+            ],
+        labels=['COD'],
+        mfc_types_all = [
+            r"10\*10\s*AC",     # Carbon veil + activated carbon
+            r"20\*30\s*AC",
+            r"10\*10(?!\s*AC)", # Carbon veil
+            r"20\*30(?!\s*AC)"
+            ],
+        resistances_all = [0.1, 1, 3],
+        # resistances_all = [1],
+        years_all = [2024, 2025],
+        wb=wb,
+        # years_all = [2024],#, 2025],
+        # models = [Ridge, XGBRegressor],
+        models=models,
+        # target_data_points = 25,
+        target_data_points=10,
+        model_params=model_params,
+        # test_combinations=False,
+        test_years = 'separate', # 'combined', 'seperate+combined'
+        # downsample=False
+        scale_features=[True, False],
+        verbose=False
+    )
+
+
+
+
+
+

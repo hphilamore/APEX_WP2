@@ -1,10 +1,6 @@
 import pandas as pd
 import numpy as np
-# from read_excel_data_funcs import *
 import re
-# import scipy
-# from scipy.optimize import minimize
-# import matplotlib.pyplot as plt
 import itertools
 from sklearn.model_selection import train_test_split
 from sklearn.linear_model import Ridge
@@ -291,7 +287,7 @@ def compare_input_data_configurations(features,
     model_results = [[] for m in models] 
     
     # Get stored feature data
-    with open('model_data/mfc_features.pkl', 'rb') as f:
+    with open('../model_data/mfc_features.pkl', 'rb') as f:
         mfc_features = pickle.load(f)
 
     # print(type(mfc_features))
@@ -529,7 +525,7 @@ def compare_input_data_configurations(features,
         #     print()
 
     # Save workbook to excel file
-    wb.save("model_performance.xlsx")
+    wb.save("output_data/model_performance.xlsx")
 
     # return results
     
