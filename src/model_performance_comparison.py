@@ -299,6 +299,7 @@ def compare_input_data_configurations(features,
     first_feature = next(iter(mfc_features))
     mfc_names = mfc_features[first_feature].keys()
 
+    # uses each year individually.
     if test_years == 'separate':
         subsets = list(itertools.product(
                     mfc_types_all,
@@ -306,6 +307,7 @@ def compare_input_data_configurations(features,
                     years_all
                 ))
 
+    # uses both years
     elif test_years == 'combined':
         subsets = list(itertools.product(
                             mfc_types_all,
@@ -313,6 +315,7 @@ def compare_input_data_configurations(features,
                             [years_all]
                         ))
 
+    # uses both years and individual years 
     elif test_years == 'all_combos':
         subsets = list(itertools.product(
                             mfc_types_all,
@@ -591,7 +594,7 @@ if __name__ == '__main__':
         target_data_points=10,
         model_params=model_params,
         # test_combinations=False,
-        test_years = 'separate', # 'combined', 'seperate+combined'
+        test_years = 'all_combos', # 'combined', 'all_combos'
         # downsample=False
         scale_features=[True, False],
         verbose=False
